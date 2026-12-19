@@ -32,6 +32,18 @@ has to compile it.
     ghcr.io/bobyu327/new-api:v1.0.0-rc.53-schemaclean
   ```
 
+## Safeguard shim
+
+`shim/` is the lightweight New API safeguard shim described by
+`docs/specs/2026-12-19-newapi-safeguard-shim.md` in the pinyincat repo.
+
+- Build/test: `.github/workflows/build-shim.yml` runs `go test -race ./...` and pushes
+  `ghcr.io/bobyu327/newapi-safeguard-shim:latest` plus a per-commit tag.
+- Local test (Go 1.22+): `cd shim && go test -race ./...`.
+- Runtime config template: `shim/config.example.json`; put the real config and classifier
+  token under `/opt/newapi-shim/` (mode 600), then run `--network host` with the image
+  fixed by digest. Do not expose port 3100 outside the Tailscale allowlist.
+
 ## Bumping upstream
 
 Bump `base_tag`, re-run. If a patch no longer applies cleanly, rebase it against the
