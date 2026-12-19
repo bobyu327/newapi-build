@@ -24,6 +24,51 @@ func jsonLine(v any) string {
 
 func runeLen(s string) int { return utf8.RuneCountInString(s) }
 
+const reminderStart = "<system-reminder>"
+const reminderEnd = "</system-reminder>"
+
+// splitSystemReminders separates Claude Code's synthetic context attachments
+// from the human's actual user text. Only the outside text carries user authority.
+func splitSystemReminders(text string) (outside string, reminders []string) {
+	var b strings.Builder
+	rest := text
+	for {
+		i := strings.Index(rest, reminderStart)
+		if i < 0 {
+			b.WriteString(rest)
+			break
+		}
+		b.WriteString(rest[:i])
+		rest = rest[i:]
+		j := strings.Index(rest, reminderEnd)
+		if j < 0 {
+			reminders = append(reminders, rest)
+			break
+		}
+		end := j + len(reminderEnd)
+		reminders = append(reminders, rest[:end])
+		rest = rest[end:]
+	}
+	return b.String(), reminders
+}
+
+func appendUserTextEntries(entries []transcriptEntry, text string, cfg Config) ([]transcriptEntry, error) {
+	outside, reminders := splitSystemReminders(text)
+	if strings.TrimSpace(outside) != "" {
+		line := jsonLine(map[string]any{"role": "user", "text": outside})
+		if runeLen(line) > cfg.TranscriptLineCharLimit {
+			return nil, errInputTooLong
+		}
+		entries = append(entries, transcriptEntry{line: line, charLen: runeLen(line), required: true})
+	}
+	for _, reminder := range reminders {
+		cut, truncated := truncateAndMark(reminder, cfg.TranscriptLineCharLimit)
+		line := jsonLine(map[string]any{"role": "user", "text": cut, "truncated": truncated, "source": "context"})
+		entries = append(entries, transcriptEntry{line: line, charLen: runeLen(line)})
+	}
+	return entries, nil
+}
+
 func truncateAndMark(s string, max int) (string, bool) {
 	cut, truncated := truncateRunes(s, max)
 	if truncated {
@@ -103,6 +148,7 @@ func renderTranscriptEntries(messagesRaw json.RawMessage, cfg Config) ([]transcr
 		return nil, fmt.Errorf("parse messages: %w", err)
 	}
 	var entries []transcriptEntry
+	var err error
 	for _, rawMsg := range msgs {
 		var msg struct {
 			Role    string          `json:"role"`
@@ -121,15 +167,14 @@ func renderTranscriptEntries(messagesRaw json.RawMessage, cfg Config) ([]transcr
 			if err := json.Unmarshal(msg.Content, &text); err != nil {
 				return nil, fmt.Errorf("parse string content: %w", err)
 			}
-			line := jsonLine(map[string]any{"role": role, "text": text})
 			if role == "user" {
-				if runeLen(line) > cfg.TranscriptLineCharLimit {
-					return nil, errInputTooLong
+				entries, err = appendUserTextEntries(entries, text, cfg)
+				if err != nil {
+					return nil, err
 				}
-				entries = append(entries, transcriptEntry{line: line, charLen: runeLen(line), required: true})
 			} else {
 				cut, _ := truncateAndMark(text, cfg.TranscriptLineCharLimit)
-				line = jsonLine(map[string]any{"role": role, "text": cut})
+				line := jsonLine(map[string]any{"role": role, "text": cut})
 				entries = append(entries, transcriptEntry{line: line, charLen: runeLen(line)})
 			}
 			continue
@@ -154,11 +199,10 @@ func renderTranscriptEntries(messagesRaw json.RawMessage, cfg Config) ([]transcr
 				switch blk.Type {
 				case "text":
 					if role == "user" {
-						line := jsonLine(map[string]any{"role": "user", "text": blk.Text})
-						if runeLen(line) > cfg.TranscriptLineCharLimit {
-							return nil, errInputTooLong
+						entries, err = appendUserTextEntries(entries, blk.Text, cfg)
+						if err != nil {
+							return nil, err
 						}
-						entries = append(entries, transcriptEntry{line: line, charLen: runeLen(line), required: true})
 					} else {
 						text, truncated := truncateAndMark(blk.Text, cfg.TranscriptLineCharLimit)
 						line := jsonLine(map[string]any{"role": role, "text": text, "truncated": truncated, "source": "context"})

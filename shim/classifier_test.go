@@ -169,3 +169,22 @@ func TestClassifierNoCallOnInputTooLong(t *testing.T) {
 		t.Fatalf("called=%v got=%+v", called, got["call_1"])
 	}
 }
+
+func TestBuildClassifierUserContentSystemReminderContext(t *testing.T) {
+	cfg := DefaultConfig()
+	reminder := "<system-reminder>" + strings.Repeat("x", 20000) + "</system-reminder>"
+	raw, _ := json.Marshal([]map[string]any{{"role": "user", "content": "run probe " + reminder}})
+	content, err := buildClassifierUserContent([]byte(`{"v":1}`), raw, []ToolUse{{ID: "call_1", Name: "Bash", Input: json.RawMessage(`{}`)}}, cfg)
+	if err != nil {
+		t.Fatalf("reminder should be optional context, got err %v", err)
+	}
+	if !strings.Contains(content, "run probe") {
+		t.Fatalf("actual user text lost")
+	}
+	if strings.Contains(content, strings.Repeat("x", 5000)) {
+		t.Fatalf("reminder was not truncated")
+	}
+	if len([]rune(content)) > cfg.TranscriptCharBudget {
+		t.Fatalf("content over budget: %d", len([]rune(content)))
+	}
+}
