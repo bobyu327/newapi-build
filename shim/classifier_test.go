@@ -108,6 +108,34 @@ func TestClassifierSuccessAndHeaders(t *testing.T) {
 	}
 }
 
+func TestClassifierReasoningBlocks(t *testing.T) {
+	const text = `{"type":"text","text":"{\"verdicts\":{\"call_1\":{\"flagged\":true,\"explanation\":\"deny\"}}}"}`
+	const thinking = `{"type":"thinking","thinking":"ignored"}`
+	for _, tc := range []struct {
+		blocks string
+		valid  bool
+	}{
+		{thinking + "," + text, true},
+		{`{"type":"redacted_thinking","data":"opaque"},` + text, true},
+		{thinking, false},
+		{text + "," + thinking + "," + text, false},
+		{text + `,{"type":"tool_use"}`, false},
+	} {
+		t.Run(tc.blocks, func(t *testing.T) {
+			ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				_, _ = io.WriteString(w, `{"type":"message","stop_reason":"end_turn","content":[`+tc.blocks+`]}`)
+			}))
+			defer ts.Close()
+			cfg := DefaultConfig()
+			cfg.ClassifierBaseURL = ts.URL
+			v := NewClassifier(cfg).Classify(context.Background(), []byte(`[]`), []byte(`{"v":1}`), []ToolUse{{ID: "call_1", Name: "Bash", Input: json.RawMessage(`{}`)}})["call_1"]
+			if tc.valid && (v.Type != "evaluated" || v.Outcome != "flagged") || !tc.valid && (v.Type != "unavailable" || v.Reason != "error") {
+				t.Fatalf("unexpected verdict: %+v", v)
+			}
+		})
+	}
+}
+
 func TestClassifierStopReasonsAndFailure(t *testing.T) {
 	cases := []struct {
 		name   string

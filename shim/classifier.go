@@ -198,10 +198,25 @@ func (c *Classifier) Classify(parent context.Context, messagesRaw, contextRaw js
 	default:
 		return c.unavailableAll(tools, "error")
 	}
-	if len(env.Content) != 1 || env.Content[0].Type != "text" {
+	var text *string
+	for i := range env.Content {
+		block := &env.Content[i]
+		switch block.Type {
+		case "thinking", "redacted_thinking":
+			continue
+		case "text":
+			if text != nil {
+				return c.unavailableAll(tools, "error")
+			}
+			text = &block.Text
+		default:
+			return c.unavailableAll(tools, "error")
+		}
+	}
+	if text == nil {
 		return c.unavailableAll(tools, "error")
 	}
-	return parseClassifierVerdicts(env.Content[0].Text, tools)
+	return parseClassifierVerdicts(*text, tools)
 }
 
 func parseClassifierVerdicts(text string, tools []ToolUse) map[string]toolVerdict {
