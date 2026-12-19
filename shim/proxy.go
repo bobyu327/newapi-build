@@ -299,21 +299,30 @@ func (s *Server) handleNonStreamResponse(w http.ResponseWriter, r *http.Request,
 		writeError(w, http.StatusBadGateway, "api_error", "cannot read upstream response")
 		return
 	}
-	uses, invalid, hasBlocks, protocolErr := collectNonStreamToolUses(body)
+	uses, invalid, hasBlocks, protocolErr := collectNonStreamToolUses(body, s.cfg.MaxToolInputBytesPerRequest)
 	if protocolErr != "" {
+		log.Printf("[shim] event=review_protocol_error mode=nonstream session=%q model=%q reason=%q", insp.SessionID, insp.Model, protocolErr)
 		writeError(w, http.StatusBadGateway, "api_error", "invalid upstream response: "+protocolErr)
 		return
 	}
 	var results []safeguardResult
+	var classifyMS int64
 	if !hasBlocks {
 		results = emptySafeguardResults()
 	} else {
 		verdicts := map[string]toolVerdict{}
 		if len(uses) > 0 {
+			start := time.Now()
 			verdicts = s.classifier.Classify(r.Context(), insp.Messages, insp.ClassifierContext, uses)
+			classifyMS = time.Since(start).Milliseconds()
 		}
 		results = buildSafeguardResults(uses, invalid, verdicts)
 	}
+	outcome := "ok"
+	if !hasBlocks {
+		outcome = "empty"
+	}
+	s.logReview("nonstream", insp, results, classifyMS, 0, outcome)
 	var respObj map[string]json.RawMessage
 	if err := json.Unmarshal(body, &respObj); err != nil || respObj == nil {
 		writeError(w, http.StatusBadGateway, "api_error", "invalid upstream response JSON")
@@ -366,6 +375,7 @@ type streamCandidate struct {
 	data     string
 	trailing [][]byte
 	bytes    int64
+	setAt    time.Time
 }
 
 func (c *streamCandidate) release(w http.ResponseWriter, flusher http.Flusher) {
@@ -414,6 +424,9 @@ func (s *Server) handleStreamResponse(w http.ResponseWriter, r *http.Request, in
 	for {
 		raw, eventType, data, err := readSSEEvent(br, s.cfg.MaxSSEEventBytes)
 		if err == io.EOF {
+			if candidate != nil {
+				log.Printf("[shim] event=review_aborted mode=stream session=%q model=%q reason=eof", insp.SessionID, insp.Model)
+			}
 			releaseCandidate()
 			return
 		}
@@ -442,6 +455,7 @@ func (s *Server) handleStreamResponse(w http.ResponseWriter, r *http.Request, in
 			continue
 		}
 		if eventType == "error" {
+			log.Printf("[shim] event=review_aborted mode=stream session=%q model=%q reason=upstream_error", insp.SessionID, insp.Model)
 			releaseCandidate()
 			writeRaw(raw)
 			return
@@ -449,7 +463,7 @@ func (s *Server) handleStreamResponse(w http.ResponseWriter, r *http.Request, in
 		if eventType == "message_delta" {
 			releaseCandidate()
 			if !aborted {
-				candidate = &streamCandidate{raw: raw, data: data, bytes: int64(len(raw))}
+				candidate = &streamCandidate{raw: raw, data: data, bytes: int64(len(raw)), setAt: time.Now()}
 				if candidate.bytes > s.cfg.MaxStreamTailBufferBytes {
 					releaseCandidate()
 					aborted = true
@@ -463,29 +477,43 @@ func (s *Server) handleStreamResponse(w http.ResponseWriter, r *http.Request, in
 			if candidate != nil && !aborted {
 				uses, invalid, hasBlocks, protocolErr := tracker.finalize()
 				if protocolErr {
+					log.Printf("[shim] event=review_protocol_error mode=stream session=%q model=%q protocol_error=%v", insp.SessionID, insp.Model, protocolErr)
 					releaseCandidate()
 				} else {
 					var results []safeguardResult
+					var classifyMS int64
 					if !hasBlocks {
 						results = emptySafeguardResults()
 					} else {
 						verdicts := map[string]toolVerdict{}
 						if len(uses) > 0 {
+							start := time.Now()
 							verdicts = s.classifier.Classify(r.Context(), insp.Messages, insp.ClassifierContext, uses)
+							classifyMS = time.Since(start).Milliseconds()
 						}
 						results = buildSafeguardResults(uses, invalid, verdicts)
+					}
+					tailMS := time.Since(candidate.setAt).Milliseconds()
+					outcome := "ok"
+					if !hasBlocks {
+						outcome = "empty"
 					}
 					if injected, ierr := injectMessageDelta(candidate.data, results); ierr == nil {
 						writeRaw(makeMessageDeltaEvent(injected))
 					} else {
+						outcome = "inject_error"
 						writeRaw(candidate.raw)
 					}
+					s.logReview("stream", insp, results, classifyMS, tailMS, outcome)
 					for _, t := range candidate.trailing {
 						writeRaw(t)
 					}
 					candidate = nil
 				}
 			} else {
+				if candidate == nil {
+					log.Printf("[shim] event=review_missing_candidate mode=stream session=%q model=%q", insp.SessionID, insp.Model)
+				}
 				releaseCandidate()
 			}
 			writeRaw(raw)

@@ -19,6 +19,7 @@ type Inspection struct {
 	Messages          json.RawMessage
 	Stream            bool
 	SessionID         string
+	Model             string
 }
 
 func inspectRequestBody(body []byte, headerSessionID string) (*Inspection, error) {
@@ -48,6 +49,10 @@ func inspectRequestBody(body []byte, headerSessionID string) (*Inspection, error
 			return nil, errInvalidJSON
 		}
 	}
+	var model string
+	if raw, ok := obj["model"]; ok {
+		_ = json.Unmarshal(raw, &model)
+	}
 	sessionID := headerSessionID
 	if sessionID == "" {
 		sessionID = sessionIDFromMetadata(obj["metadata"])
@@ -64,6 +69,7 @@ func inspectRequestBody(body []byte, headerSessionID string) (*Inspection, error
 		Messages:          append(json.RawMessage(nil), obj["messages"]...),
 		Stream:            stream,
 		SessionID:         sessionID,
+		Model:             model,
 	}, nil
 }
 

@@ -21,6 +21,9 @@ func main() {
 	if err := cfg.loadClassifierKey(); err != nil {
 		log.Fatalf("load classifier key: %v", err)
 	}
+	if cfg.classifierAPIKey == "" {
+		log.Fatal("classifier api key is required")
+	}
 	srv, err := NewServer(cfg)
 	if err != nil {
 		log.Fatalf("init server: %v", err)

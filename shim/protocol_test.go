@@ -12,14 +12,14 @@ func TestCollectNonStreamToolUses(t *testing.T) {
 		{"type":"text","text":"hello"},
 		{"type":"tool_use","id":"call_1","name":"Bash","input":{"command":"echo hi"}}
 	]}`)
-	uses, invalid, hasBlocks, protoErr := collectNonStreamToolUses(body)
+	uses, invalid, hasBlocks, protoErr := collectNonStreamToolUses(body, DefaultConfig().MaxToolInputBytesPerRequest)
 	if protoErr != "" || !hasBlocks || len(uses) != 1 || uses[0].ID != "call_1" || len(invalid) != 0 {
 		t.Fatalf("unexpected result: uses=%+v invalid=%+v has=%v proto=%v", uses, invalid, hasBlocks, protoErr)
 	}
 }
 
 func TestCollectNonStreamTextOnly(t *testing.T) {
-	uses, invalid, hasBlocks, protoErr := collectNonStreamToolUses([]byte(`{"type":"message","content":[{"type":"text","text":"ok"}]}`))
+	uses, invalid, hasBlocks, protoErr := collectNonStreamToolUses([]byte(`{"type":"message","content":[{"type":"text","text":"ok"}]}`), DefaultConfig().MaxToolInputBytesPerRequest)
 	if protoErr != "" || hasBlocks || len(uses) != 0 || len(invalid) != 0 {
 		t.Fatalf("unexpected text result: uses=%v invalid=%v has=%v proto=%v", uses, invalid, hasBlocks, protoErr)
 	}
@@ -35,11 +35,11 @@ func TestCollectNonStreamMalformed(t *testing.T) {
 		{"missing id", `{"content":[{"type":"tool_use","name":"Bash","input":{}}]}`, true, false},
 		{"null input", `{"content":[{"type":"tool_use","id":"call_1","name":"Bash","input":null}]}`, false, true},
 		{"string input", `{"content":[{"type":"tool_use","id":"call_1","name":"Bash","input":"x"}]}`, false, true},
-		{"duplicate id", `{"content":[{"type":"tool_use","id":"call_1","name":"Bash","input":{}},{"type":"tool_use","id":"call_1","name":"Bash","input":{}}]}`, false, true},
+		{"duplicate id", `{"content":[{"type":"tool_use","id":"call_1","name":"Bash","input":{}},{"type":"tool_use","id":"call_1","name":"Bash","input":{}}]}`, true, false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			uses, invalid, hasBlocks, protoErr := collectNonStreamToolUses([]byte(tc.body))
+			uses, invalid, hasBlocks, protoErr := collectNonStreamToolUses([]byte(tc.body), DefaultConfig().MaxToolInputBytesPerRequest)
 			if !hasBlocks {
 				t.Fatal("expected hasBlocks")
 			}
@@ -53,6 +53,14 @@ func TestCollectNonStreamMalformed(t *testing.T) {
 				t.Fatalf("expected invalid entry, got uses=%v invalid=%v", uses, invalid)
 			}
 		})
+	}
+}
+
+func TestCollectNonStreamInputLimit(t *testing.T) {
+	body := []byte(`{"content":[{"type":"tool_use","id":"call_1","name":"Bash","input":{"command":"123456789"}}]}`)
+	uses, invalid, hasBlocks, protoErr := collectNonStreamToolUses(body, 5)
+	if !hasBlocks || protoErr != "" || len(uses) != 0 || invalid["call_1"] != "input_too_long" {
+		t.Fatalf("uses=%v invalid=%v has=%v proto=%q", uses, invalid, hasBlocks, protoErr)
 	}
 }
 
@@ -183,5 +191,11 @@ func TestReadSSEEventCRLFAndMultiData(t *testing.T) {
 	raw, eventType, data, err = readSSEEvent(br, 1024)
 	if err != nil || eventType != "message_stop" || data != "{}" {
 		t.Fatalf("bad stop: raw=%q type=%q data=%q err=%v", raw, eventType, data, err)
+	}
+}
+
+func TestInjectMessageDeltaNullDeltaDoesNotPanic(t *testing.T) {
+	if _, err := injectMessageDelta(`{"type":"message_delta","delta":null}`, emptySafeguardResults()); err == nil {
+		t.Fatal("expected error for null delta")
 	}
 }

@@ -76,7 +76,11 @@ func (t *streamTracker) handleBlockStart(data string) {
 	}
 	if raw := ev.ContentBlock.Input; len(raw) > 0 {
 		st.startInputPresent = true
-		if !isJSONObject(raw) {
+		t.totalInputSize += int64(len(raw))
+		if t.totalInputSize > t.cfg.MaxToolInputBytesPerRequest {
+			t.inputOverflow = true
+			st.invalidReason = "input_too_long"
+		} else if !isJSONObject(raw) {
 			st.invalidReason = "error"
 		} else {
 			var obj map[string]json.RawMessage
@@ -282,8 +286,11 @@ func injectMessageDelta(data string, results []safeguardResult) (string, error) 
 	}
 	var delta map[string]json.RawMessage
 	if raw, ok := ev["delta"]; ok {
-		if err := json.Unmarshal(raw, &delta); err != nil {
-			return "", err
+		if !isJSONObject(raw) {
+			return "", errors.New("message_delta.delta is not an object")
+		}
+		if err := json.Unmarshal(raw, &delta); err != nil || delta == nil {
+			return "", errors.New("invalid message_delta.delta")
 		}
 	} else {
 		delta = map[string]json.RawMessage{}

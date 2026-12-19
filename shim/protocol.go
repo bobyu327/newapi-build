@@ -2,7 +2,6 @@ package main
 
 import (
 	"encoding/json"
-	"sort"
 )
 
 type ToolUse struct {
@@ -50,7 +49,7 @@ func evaluatedResult(outcome, explanation string) toolVerdict {
 }
 
 // collectNonStreamToolUses extracts tool_use blocks from a non-stream response.
-func collectNonStreamToolUses(respBody []byte) (uses []ToolUse, invalid map[string]string, hasToolBlocks bool, protocolErr string) {
+func collectNonStreamToolUses(respBody []byte, maxInputBytes int64) (uses []ToolUse, invalid map[string]string, hasToolBlocks bool, protocolErr string) {
 	var resp map[string]json.RawMessage
 	if err := json.Unmarshal(respBody, &resp); err != nil || resp == nil {
 		return nil, nil, false, "invalid response JSON"
@@ -67,6 +66,7 @@ func collectNonStreamToolUses(respBody []byte) (uses []ToolUse, invalid map[stri
 	order := make([]string, 0)
 	useMap := map[string]ToolUse{}
 	seen := map[string]bool{}
+	var totalInput int64
 	for _, b := range blocks {
 		var block struct {
 			Type  string          `json:"type"`
@@ -85,9 +85,9 @@ func collectNonStreamToolUses(respBody []byte) (uses []ToolUse, invalid map[stri
 			protocolErr = "tool_use missing id"
 			continue
 		}
+		totalInput += int64(len(block.Input))
 		if seen[block.ID] {
-			invalid[block.ID] = "error"
-			delete(useMap, block.ID)
+			protocolErr = "duplicate tool_use id"
 			continue
 		}
 		seen[block.ID] = true
@@ -98,6 +98,12 @@ func collectNonStreamToolUses(respBody []byte) (uses []ToolUse, invalid map[stri
 		}
 		useMap[block.ID] = ToolUse{ID: block.ID, Name: block.Name, Input: append(json.RawMessage(nil), block.Input...)}
 	}
+	if maxInputBytes > 0 && totalInput > maxInputBytes {
+		for _, id := range order {
+			invalid[id] = "input_too_long"
+			delete(useMap, id)
+		}
+	}
 	for _, id := range order {
 		if _, bad := invalid[id]; bad {
 			continue
@@ -106,20 +112,7 @@ func collectNonStreamToolUses(respBody []byte) (uses []ToolUse, invalid map[stri
 			uses = append(uses, u)
 		}
 	}
-	sort.SliceStable(uses, func(i, j int) bool {
-		// preserve original order by scanning order
-		return indexOf(order, uses[i].ID) < indexOf(order, uses[j].ID)
-	})
 	return uses, invalid, hasToolBlocks, protocolErr
-}
-
-func indexOf(xs []string, target string) int {
-	for i, x := range xs {
-		if x == target {
-			return i
-		}
-	}
-	return len(xs)
 }
 
 func truncateRunes(s string, max int) (string, bool) {
